@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Substrate Bench: metasurface substrate selector</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet" />
+  <style>
+    :root { --bg:#f2f1fb; --card:#fff; --ink:#1a1740; --cu:#c2571a; --tl:#5746d6; --ln:#dad7f0; color-scheme:light; }
+    @media (prefers-color-scheme:dark) { :root { --bg:#100e28; --card:#1a1740; --ink:#eeecff; --cu:#ffb454; --tl:#63d9cf; --ln:#37326b; color-scheme:dark; } }
+    * { box-sizing:border-box; }
+    body { margin:0 auto; background:var(--bg); color:var(--ink); font:15px/1.5 "IBM Plex Sans",sans-serif; padding:20px; max-width:1100px; }
+    h1 { margin:0; font-size:2rem; background:linear-gradient(100deg,#291d78,#7b2d8e 55%,#b9501c); color:#fff; padding:22px; border-radius:16px; }
+    h2 { font-size:1.1rem; margin:28px 0 8px; }
+    section { background:var(--card); border:1px solid var(--ln); border-radius:14px; padding:14px; box-shadow:0 8px 24px #1a17401a; }
+    .f { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+    label { display:grid; gap:2px; font-size:13px; }
+    label.chk { display:flex; align-items:center; gap:6px; padding-bottom:6px; cursor:pointer; }
+    input, select, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--ln); border-radius:4px; padding:5px; }
+    input, progress { accent-color:var(--tl); }
+    input[type=number] { width:92px; }
+    button { cursor:pointer; border-color:var(--cu); transition:transform .15s,background .15s; }
+    button:hover { background:var(--tl); color:var(--card); transform:translateY(-2px); }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    td, th { padding:6px; border-bottom:1px solid var(--ln); text-align:left; }
+    tbody tr { cursor:pointer; }
+    tbody tr:hover { background:var(--bg); }
+    tr.on { outline:2px solid var(--cu); }
+    .bar { height:8px; background:linear-gradient(90deg,var(--tl),var(--cu)); border-radius:4px; }
+    .scroll { overflow-x:auto; }
+    .two { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:12px; }
+    canvas, svg { width:100%; height:auto; }
+    text { fill:var(--ink); font-size:10px; }
+    .tie { background:rgba(194,87,26,.12); border:1px solid var(--cu); padding:8px 10px; border-radius:8px; margin-bottom:10px; font-size:13.5px; }
+    pre.vba { background:var(--bg); border:1px solid var(--ln); border-radius:8px; padding:10px; font-size:12px; overflow-x:auto; margin-top:8px; white-space:pre-wrap; }
+    #stage { background:radial-gradient(circle at 50% 30%,#352a86,#0c0a22 75%); color:#eeecff; border-radius:18px; padding:10px; margin:14px 0; }
+    #stage button { background:#ffffff14; color:#fff; border-color:#ffffff55; }
+    #stage button[aria-pressed=true] { background:#ffb454; color:#1a1740; }
+    #gl { min-height:420px; cursor:grab; touch-action:pan-y; }
+    #gl canvas { display:block; }
+  </style>
+</head>
+<body>
+  <h1>Substrate Bench</h1>
+  <p>Each substrate gets its own tuned square-patch unit cell, then they compete. 1–40 GHz, oblique TE/TM incidence (0°–60°), first-order transmission-line model with ground-plane loss and optional copper roughness.</p>
+
+  <div id="stage">
+    <button id="m1" aria-pressed="true">Unit cell array</button>
+    <button id="m2" aria-pressed="false">Response surface</button>
+    <button id="spin">Start or stop spin</button>
+    <div id="gl"></div>
+    <div id="cap">Drag to rotate, double-click to zoom. Cyan waves arrive, gold waves reflect, and a red glow shows absorption.</div>
+  </div>
+
+  <section class="f">
+    <label>Goal
+      <select id="app">
+        <option value="abs">Absorber</option>
+        <option value="ref">Reflectarray / reflector</option>
+        <option value="sen">Sensor (phase-slope Q)</option>
+      </select>
+    </label>
+    <label>Frequency (GHz)<input id="f0" type="number" value="10" min="1" max="40" /></label>
+    <label>Max thickness (mm)<input id="hm" type="number" value="3.2" step="0.1" /></label>
+    <label>Min gap (mm)<input id="gmin" type="number" value="0.10" step="0.02" min="0.02" /></label>
+    <label>Min ref. phase (°)<input id="pmin" type="number" value="300" step="10" min="180" max="350" /></label>
+    <label>Must survive (°C)<input id="tm" type="number" value="50" /></label>
+    <label>Polarization
+      <select id="pol">
+        <option value="TE">TE (s-pol)</option>
+        <option value="TM">TM (p-pol)</option>
+      </select>
+    </label>
+    <label>Incidence θ: <span id="angVal">0°</span>
+      <input id="ang" type="range" min="0" max="60" step="1" value="0" style="width:110px" />
+    </label>
+    <label class="chk" title="Design each unit cell at normal incidence, then report how it performs at the chosen angle. Untick to re-optimise the geometry for the chosen angle."><input id="tn" type="checkbox" checked />Tune at 0°, evaluate at θ</label>
+    <label class="chk"><input id="vo" type="checkbox" />Checked materials only (incl. partly)</label>
+    <label class="chk"><input id="fx" type="checkbox" />Flexible only</label>
+    <label class="chk"><input id="rough" type="checkbox" />Copper roughness (1.2 µm RMS)</label>
+  </section>
+
+  <h2>What matters to you</h2>
+  <section class="f" id="w"></section>
+
+  <h2>Ranking</h2>
+  <section>
+    <div id="st" aria-live="polite"></div>
+    <div id="tieBox"></div>
+    <div class="scroll"><table id="t"></table></div>
+    <p><button id="csv">Download ranking (CSV)</button></p>
+    <details><summary>Why some were excluded</summary><div id="ex"></div></details>
+  </section>
+
+  <h2>Test bench</h2>
+  <div class="two">
+    <section><canvas id="c" width="600" height="340"></canvas><div id="rd"></div></section>
+    <section>
+      <div id="sl"></div>
+      <svg id="cell" viewBox="-5 -5 110 110" style="max-width:170px"></svg><br />
+      <div class="f" style="gap:8px;margin-top:6px;">
+        <button id="pin">Pin this curve to compare</button>
+        <button id="cst">Copy CST VBA Parameters</button>
+      </div>
+      <pre id="cstOut" class="vba" hidden></pre>
+    </section>
+  </div>
+
+  <h2>Watch the wave hit your design</h2>
+  <section>
+    <canvas id="wv" width="600" height="220"></canvas>
+    <label>Probe frequency: <span id="fv"></span><input id="fs" type="range" min="0.5" max="1.5" step="0.002" value="1" /></label>
+    <button id="sw">Sweep frequency</button>
+    <button id="pw">Play or pause wave</button>
+    <div id="wr"></div>
+  </section>
+
+  <h2>Explore the design space</h2>
+  <div class="two">
+    <section>
+      <label>Vertical axis
+        <select id="hp">
+          <option value="g">Gap</option>
+          <option value="D">Period</option>
+          <option value="h">Thickness</option>
+          <option value="R">Added resistance</option>
+          <option value="e">Analyte permittivity</option>
+        </select>
+      </label>
+      <canvas id="ht" width="300" height="240" style="touch-action:none;cursor:crosshair"></canvas>
+      <div>Frequency runs left to right. Drag on the picture to tune. Bright gold means strong absorption; for reflectors, colour shows phase.</div>
+    </section>
+    <section>
+      <b>Smith chart</b>
+      <canvas id="sm" width="300" height="300"></canvas>
+      <div>The dot is your probe frequency. The centre means a perfect match.</div>
+    </section>
+  </div>
+
+  <h2>Beat the tuner</h2>
+  <section id="bt" aria-live="polite"></section>
+
+  <h2>Material map</h2>
+  <section><svg id="map" viewBox="0 0 600 260"></svg></section>
+
+  <h2>Add your own substrate</h2>
+  <section class="f">
+    <label>Name<input id="nn" /></label>
+    <label>εr<input id="ne" type="number" step="0.01" /></label>
+    <label>tan δ<input id="nt" type="number" step="0.0001" /></label>
+    <label>Thickness (mm)<input id="nh" type="number" step="0.01" /></label>
+    <button id="add">Add and re-rank</button>
+  </section>
+
+  <h2>Data sources</h2>
+  <section id="src"></section>
+  <section class="f">
+    <label>Have a supplier quote? Material<select id="qm"></select></label>
+    <label>Price as a multiple of FR-4<input id="qx" type="number" min="1" step="0.1" /></label>
+    <button id="qb">Use my price</button>
+  </section>
+
+  <p><b>Check values before publishing research.</b> Checks were made on 21 December 2026 and cover only what each entry states. Published cost multiples are rough guides from fabricator and guide websites (some per board, some per laminate), not quotes. Other costs, availability, most temperature ratings and water uptake are unverified. One loss value is applied across 1–40 GHz until multi-frequency datasheet curves are added. The grid model is quasi-static and ignores higher-order Floquet modes, so it is least accurate for thick or high-εr substrates, periods near a wavelength, and large angles; the analyte enters only through the grid capacitance, so treat sensor sensitivities as relative. Confirm final designs with full-wave EM simulation.</p>
+
+  <script>
+    const $=i=>document.getElementById(i),C=299792458,E=376.73,P=Math.PI,MU0=4e-7*P,SIGMA_CU=5.8e7;
+    // Cached settings so the hot physics loop never touches the DOM.
+    const ENV={ang:0,pol:'TE',rough:false,tuneNorm:true};
+    function syncEnv(){ENV.ang=+$('ang').value||0;ENV.pol=$('pol').value||'TE';ENV.rough=$('rough').checked;ENV.tuneNorm=$('tn').checked}
+    // Seeded RNG so the "Wins" column is reproducible.
+    function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+    const M=`FR-4|4.4|0.02|0.2,0.4,0.8,1.6,2.4,3.2|1|5|0.15|130
+Rogers RO4003C|3.55|0.0027|0.203,0.508,0.813,1.524|3|5|0.06|280
+Rogers RO4350B|3.66|0.0037|0.168,0.254,0.508,0.762,1.524|3|5|0.06|280
+RT/duroid 5880|2.2|0.0009|0.127,0.254,0.787,1.575,3.175|4|4|0.02|260
+RT/duroid 5870|2.33|0.0012|0.127,0.787,1.575,3.175|4|3|0.02|260
+Rogers RO3003|3|0.001|0.13,0.25,0.5,0.75,1.52|4|4|0.04|260
+Rogers RO3010|10.2|0.0022|0.13,0.25,0.64,1.28|4|3|0.05|260
+Taconic TLY-5|2.2|0.0009|0.127,0.508,0.787,1.575|4|3|0.02|260
+TMM10|9.2|0.0022|0.38,0.64,1.27,2.54|4|3|0.09|260
+Megtron 6|3.4|0.003|0.1,0.2,0.4,0.8|3|3|0.14|185
+Alumina 99.5%|9.8|0.0001|0.254,0.635,1|4|4|0|800
+Aluminium nitride|8.8|0.0005|0.254,0.635,1|5|3|0|800
+Fused silica|3.8|0.0001|0.25,0.5,1|4|4|0|900
+Sapphire (c-axis approx.)|11.5|0.0001|0.25,0.43,0.65|5|3|0|900
+High-resistivity Si|11.7|0.002|0.28,0.5|4|3|0|200
+PTFE|2.1|0.0003|0.25,0.5,1,2,3|2|5|0.01|260
+LCP|2.9|0.0025|0.05,0.1,0.2|3|3|0.04|190|1
+Polyimide|3.4|0.008|0.05,0.125|2|5|1.8|250|1
+PET|3|0.008|0.05,0.125,0.25|1|5|0.2|110|1
+PDMS|2.75|0.02|0.5,1,2,3|2|4|0.1|180|1
+Paper|2.9|0.06|0.1,0.2,0.3|1|5|7|90|1
+Denim|1.7|0.025|0.5,1|1|5|8|90|1
+PLA (printed)|2.7|0.008|0.5,1,2,3|1|5|0.5|55
+PMI foam|1.07|0.0004|1,2,3,5|3|3|1|120`.split('\n').map(r=>{const a=r.split('|');return{n:a[0],er:+a[1],td:+a[2],h:a[3].split(',').map(Number),cost:+a[4],av:+a[5],wat:+a[6],T:+a[7],fx:+a[8]||0}});
+
+    const R_URL='https://www.rogerscorp.com/advanced-electronics-solutions/',LBL='https://www-eng.lbl.gov/~shuman/XENON/MATERIALS&COMPONENTS/';
+    const RT=LBL+'RT-duroid-5870-5880-Data-Sheet.pdf',RO4='https://www.scribd.com/document/267955305/RO4000-LaminatesData-Sheet',DK4='https://a-contract.ru/fileadmin/datasheets/base-material/RO4003C.pdf';
+    const SRC={
+      'Rogers RO4003C':[3.55,[.203,.305,.406,.508,.813,1.524],'Design εr, tan δ at 10 GHz; thickness from a re-uploaded datasheet',[R_URL+'ro4000-series-laminates/ro4003c-laminates',DK4,RO4]],
+      'Rogers RO4350B':[3.66,[.101,.168,.254,.338,.422,.508,.762,1.524],'Design εr, tan δ at 10 GHz; thickness from a re-uploaded datasheet',[R_URL+'ro4000-series-laminates/ro4350b-laminates',RO4]],
+      'RT/duroid 5880':[2.2,[.127,.254,.381,.508,.787,1.575,3.175],'Design εr, tan δ at 10 GHz; thickness from a datasheet copy',[R_URL+'rt-duroid-laminates/rt-duroid-5880-laminates',RT]],
+      'RT/duroid 5870':[2.33,[.127,.254,.381,.508,.787,1.575,3.175],'Design εr, tan δ at 10 GHz; thickness from a datasheet copy',[R_URL+'rt-duroid-laminates/rt-duroid-5870-laminates',RT]],
+      'Rogers RO3003':[3,[.13,.25,.5,.75,1.52],'εr, tan δ at 10 GHz; thickness from a datasheet copy',[R_URL+'ro3000-series-laminates/ro3003-laminates','https://www.hemeixinpcb.com/images/Rogers-RO3003.pdf']],
+      'Rogers RO3010':[11.2,[.13,.25,.64,1.28],'Design εr from the bondply sheet (confirm for laminate), tan δ at 10 GHz',[R_URL+'ro3000-series-laminates/ro3010-laminates','https://web.pa.msu.edu/people/edmunds/Cold_Brd/rogers_ro3000_series_bondply_processing.pdf']],
+      'Taconic TLY-5':[2.2,[.127,.254,.381,.508,.635,.787,1.143,1.524],'εr, tan δ at 10 GHz; thickness from a third-party comparison table',['https://www.agc-multimaterial.com/solutions/tly-5','https://files.constantcontact.com/0a0127bd301/a90ada00-8528-47aa-ba0a-f34d36ff2e8a.pdf']],
+      'TMM10':[9.2,null,'Process εr and tan δ only. Design εr and thickness NOT checked',[R_URL+'tmm-laminates/tmm-10-laminates',LBL+'Rogers_PCB_TMM-Thermoset-laminate-data-sheet-TMM3-TMM4-TMM6-TMM10-TMM10i.pdf']]
+    };
+    for(const m of M){const v=SRC[m.n];if(v){m.er=v[0];if(v[1])m.h=v[1];m.chk=v[2];m.url=v[3]}}
+
+    const P6='https://industrial.panasonic.com/',CT='https://www.coorstek.com/media/8908/semiconductor-oxides-material-properties-chart-02084.pdf';
+    const MORE={
+      'FR-4':[3.92,.025,'Isola 370HR: εr, tan δ at 10 GHz, water uptake, 130 °C rating, thickness range',['https://isola-group.com/?p=5218','https://www.eurocircuits.de/wp-content/uploads/Document/PCL370HR-Laminate-and-Prepreg-Isola.pdf']],
+      'Megtron 6':[3.61,.004,'R-5775(K): εr, tan δ at 10 GHz. Thickness NOT checked',['https://industrial.panasonic.cn/content/data/EM/PDF/CDS_MEGTRON6_R-5775_22081031.pdf',P6+'ww/products/pt/megtron/megtron6']],
+      'LCP':[2.9,.0025,'ULTRALAM 3850 via a trade article. Thickness NOT checked',['https://www.electronics-cooling.com/2011/09/fluoropolymer-composite-and-liquid-crystal-polymer-laminates/']],
+      'Alumina 99.5%':[9.8,.0001,'CoorsTek chart, 4–5 GHz, tan δ is order of magnitude. Thickness NOT checked',[CT]],
+      'Fused silica':[3.8,.00006,'CoorsTek chart, 4–5 GHz, column inferred from values. Thickness NOT checked',[CT]],
+      'Sapphire (c-axis approx.)':[11.5,.000015,'CoorsTek chart, 4–5 GHz, column and axis NOT confirmed',[CT]]
+    };
+    for(const m of M){const v=MORE[m.n];if(v){m.er=v[0];m.td=v[1];m.chk=v[2];m.url=v[3]}}
+
+    const A1='https://www.atlaspcb.com/blog/rf-pcb-cost-breakdown-rogers-ptfe-hybrid-pricing/',A2='https://rfpcb.org/compare/rogers-vs-fr4-rf/',A3='https://hilelectronic.com/rogers-pcb-cost/';
+    const COST={'FR-4':[1,A2],'Rogers RO4003C':[3.5,A1],'Rogers RO4350B':[5,A2],'Megtron 6':[3.5,A2],'Rogers RO3003':[7,A2],'Rogers RO3010':[7.5,A3],'RT/duroid 5880':[7.5,A3],'RT/duroid 5870':[7.5,A3]};
+    const score=x=>Math.min(5,Math.max(1,1+Math.log2(x)));
+    for(const m of M){const c=COST[m.n];if(c){m.cm=c[0];m.cu=c[1];m.cost=score(c[0])}if(m.n=='FR-4')m.n='FR-4 (Isola 370HR)'}
+
+    const tuneCache = new Map();
+    function effRs(f) {
+      const fHz = f * 1e9;
+      const rsSmooth = Math.sqrt(P * fHz * MU0 / SIGMA_CU);
+      if (!ENV.rough) return rsSmooth;
+      const deltaS = Math.sqrt(2 / (2 * P * fHz * MU0 * SIGMA_CU));
+      const rq = 1.2e-6;
+      const kSR = 1 + (2 / P) * Math.atan(1.4 * Math.pow(rq / deltaS, 2));
+      return rsSmooth * kSR;
+    }
+
+    // Returns the complex reflection coefficient [Re, Im] of the patch grid over a lossy
+    // grounded dielectric (e^{jwt} convention: lossy εc = εr(1 - j tanδ)).
+    function gam(m, d, f, ea = 1) {
+      const k = 2 * P * f * 1e9 / C;
+      const th = ENV.ang * P / 180;
+      const pol = ENV.pol;
+      const sinT = Math.sin(th), cosT = Math.max(0.1, Math.cos(th));
+      const sin2 = sinT * sinT;
+      const eta0 = pol === 'TE' ? E / cosT : E * cosT;
+      const Rs = effRs(f);
+
+      const ee = (m.er + ea) / 2;
+      const al = k * Math.sqrt(ee) * d.D * 1e-3 / P * Math.log(1 / Math.sin(P * d.g / (2 * d.D)));
+      const R = d.R + Rs;
+      let X = -E / Math.sqrt(ee) / (2 * al);
+      if (pol === 'TE') X /= (1 - sin2 / (2 * ee));
+      const q = R * R + X * X;
+
+      const td = m.td;
+      const erR = m.er - sin2, erI = -m.er * td;
+      const mag = Math.hypot(erR, erI), ang = Math.atan2(erI, erR);
+      const kzR = Math.sqrt(mag) * Math.cos(ang / 2);
+      const kzI = Math.sqrt(mag) * Math.sin(ang / 2);
+
+      let zcR, zcI;
+      if (pol === 'TE') {
+        const d2 = kzR * kzR + kzI * kzI;
+        zcR = E * kzR / d2; zcI = -E * kzI / d2;
+      } else {
+        const er2 = m.er * m.er * (1 + td * td);
+        zcR = E * (kzR * m.er + kzI * (-m.er * td)) / er2;
+        zcI = E * (kzI * m.er - kzR * (-m.er * td)) / er2;
+      }
+
+      const kh = k * d.h * 1e-3;
+      const x = 2 * kh * kzR, y = -2 * kh * kzI;
+      const den = Math.cos(x) + Math.cosh(y);
+      // (tr, ti) is tan(kz·h) with its imaginary part sign-flipped by the y definition above
+      // (ti > 0 for a lossy layer), so j·tan(kz·h) = ti + j·tr.
+      const tr = Math.sin(x) / den, ti = Math.sinh(y) / den;
+      const jtr = ti, jti = tr;
+      const zgR = Rs, zgI = Rs;
+
+      const nR = zgR + (zcR * jtr - zcI * jti);
+      const nI = zgI + (zcR * jti + zcI * jtr);
+      const dR = zcR + (zgR * jtr - zgI * jti);
+      const dI = zcI + (zgR * jti + zgI * jtr);
+      const dm = dR * dR + dI * dI;
+      const qR = (nR * dR + nI * dI) / dm;
+      const qI = (nI * dR - nR * dI) / dm;
+      const zr = zcR * qR - zcI * qI;
+      const zi = zcR * qI + zcI * qR;
+      const z2 = zr * zr + zi * zi;
+
+      const yr = eta0 * (R / q + zr / z2);
+      const yi = eta0 * (-X / q - zi / z2);
+      const u = (1 + yr) ** 2 + yi * yi;
+      return [(1 - yr * yr - yi * yi) / u, -2 * yi / u];
+    }
+
+    const A = (m, d, f, e) => { const g = gam(m, d, f, e); return 1 - g[0] ** 2 - g[1] ** 2; };
+
+    // Group-delay resonance of the reflection phase, with sub-grid peak and half-width interpolation.
+    function peak(m, d, f0, ea) {
+      const N = 300, df = 0.001 * f0;
+      const gd = [], ph = [];
+      for (let j = 0; j <= N; j++) {
+        const g = gam(m, d, f0 * (0.85 + j * 0.001), ea);
+        let t = Math.atan2(g[1], g[0]);
+        if (j > 0) t -= 2 * P * Math.round((t - ph[j - 1]) / (2 * P));
+        ph.push(t);
+      }
+      let bestI = 1;
+      for (let j = 1; j < N; j++) {
+        gd[j] = Math.abs(ph[j + 1] - ph[j - 1]) / (2 * df);
+        if (gd[j] > gd[bestI]) bestI = j;
+      }
+      gd[0] = gd[1]; gd[N] = gd[N - 1];
+      const bestGD = gd[bestI];
+      if (bestI < 2 || bestI > N - 2 || bestGD < 0.8) return;
+      const half = bestGD / 2;
+      let l = bestI, r = bestI;
+      while (l > 0 && gd[l] > half) l--;
+      while (r < N && gd[r] > half) r++;
+      if (gd[l] > half || gd[r] > half) return;
+      const curv = gd[bestI - 1] - 2 * gd[bestI] + gd[bestI + 1];
+      const off = curv ? Math.max(-1, Math.min(1, 0.5 * (gd[bestI - 1] - gd[bestI + 1]) / curv)) : 0;
+      const lx = l + (half - gd[l]) / ((gd[l + 1] - gd[l]) || 1e-12);
+      const rx = r - (half - gd[r]) / ((gd[r - 1] - gd[r]) || 1e-12);
+      const fRes = f0 * (0.85 + 0.001 * (bestI + off));
+      const fwhm = Math.max(df * (rx - lx), df * 0.5);
+      const aRes = Math.max(0.01, A(m, d, fRes, ea));
+      return { f: fRes, w: fwhm, a: aRes, gd: bestGD };
+    }
+
+    // ---- metrics shared by the tuner, the table and "Beat the tuner" ----
+    function refGaps(D, gmin) {
+      const a = [];
+      for (let j = 0; j < 14; j++) {
+        const g = Math.max(gmin, D * (0.02 + j * 0.048));
+        if (g >= D * 0.72) continue;
+        if (a.length && g <= a[a.length - 1] + 1e-9) continue; // clamped duplicates
+        a.push(g);
+      }
+      return a;
+    }
+    function refMetrics(m, D, h, R, f0) {
+      const gs = refGaps(D, Math.max(0.02, +$('gmin').value || 0.1));
+      if (gs.length < 4) return null;
+      const ph = []; let loss = 0, step = 0;
+      for (const g of gs) {
+        const q = gam(m, { D, h, g, R }, f0);
+        let t = Math.atan2(q[1], q[0]) * 180 / P;
+        if (ph.length) { const o = ph[ph.length - 1]; t -= 360 * Math.round((t - o) / 360); step = Math.max(step, Math.abs(t - o)); }
+        ph.push(t);
+        loss = Math.max(loss, -10 * Math.log10(Math.max(1e-6, q[0] ** 2 + q[1] ** 2)));
+      }
+      return { p: [loss, Math.max(...ph) - Math.min(...ph), step], g: gs[Math.floor(gs.length / 2)] };
+    }
+    function metrics(m, app, d, f0) {
+      if (app == 'abs') {
+        const a0 = A(m, d, f0); let bw = 0;
+        if (a0 >= .9) {
+          const s = f0 * .01; let l = f0, r = f0;
+          while (l > f0 * .3 && A(m, d, l - s) >= .9) l -= s;
+          while (r < f0 * 2 && A(m, d, r + s) >= .9) r += s;
+          bw = (r - l) / f0 * 100;
+        }
+        return [bw, a0 * 100, d.h];
+      }
+      if (app == 'sen') {
+        const a = peak(m, d, f0, 1), b = peak(m, d, f0, 1.1);
+        if (!a || !b || Math.abs(a.f / f0 - 1) > 0.06) return [0, 0, 0];
+        const S = (a.f - b.f) / (Math.sqrt(1.1) - 1); // signed: resonance must move DOWN as analyte εr rises
+        if (!(S > 0.005)) return [0, 0, 0];
+        return [S / a.w, S, a.f / a.w];
+      }
+      const r = refMetrics(m, d.D, d.h, d.R || 0, f0);
+      return r ? r.p : [99, 0, 99];
+    }
+
+    function tune(m, app, f0, hm) {
+      syncEnv();
+      const gmin = Math.max(0.02, +$('gmin').value || 0.1);
+      const pmin = Math.max(180, +$('pmin').value || 300);
+      const key = `${m.er}|${m.td}|${m.h.join(',')}|${app}|${f0}|${hm}|${gmin}|${pmin}|${ENV.rough ? 1 : 0}|${ENV.pol}|${ENV.ang}|${ENV.tuneNorm ? 1 : 0}`;
+      if (tuneCache.has(key)) return tuneCache.get(key);
+      const evalAng = ENV.ang;
+      if (ENV.tuneNorm) ENV.ang = 0;
+      let best;
+      try { best = tuneCore(m, app, f0, hm, gmin, pmin, evalAng); }
+      finally { ENV.ang = evalAng; }
+      // If tuned at normal incidence, report what the design does at the chosen angle.
+      if (best && ENV.tuneNorm && evalAng !== 0) best = { ...best, p: metrics(m, app, best.d, f0) };
+      tuneCache.set(key, best);
+      return best;
+    }
+    function tuneCore(m, app, f0, hm, gmin, pmin, evalAng) {
+      let best;
+      const L = C / f0 / 1e6, keep = (s, d, p) => { if (!best || s > best.s) best = { s, d, p }; };
+      // Keep the period below the grating-lobe limit at the top of the plotted band (1.5·f0) at the evaluation angle.
+      const Dcap = 0.9 * L / (1.5 * (1 + Math.sin(evalAng * P / 180)));
+      for (const h of m.h.filter(h => h <= hm)) for (let i = 0; i < 16; i++) {
+        const D = L * (0.06 + i * 0.032);
+        if (D * Math.sqrt((m.er + 1) / 2) > L * 0.55) continue;
+        if (D > Dcap) continue;
+        if (app == 'ref') {
+          const r = refMetrics(m, D, h, 0, f0);
+          if (!r || r.p[1] < pmin) continue;
+          keep(r.p[1] - 60 * r.p[0] - 0.5 * r.p[2], { D, h, g: r.g, R: 0 }, r.p);
+        } else {
+          for (const q of [0.03, 0.08, 0.15, 0.25, 0.4]) {
+            const gVal = D * q;
+            if (gVal < gmin || gVal >= D * 0.7) continue;
+            const rList = app == 'abs' ? [5, 15, 35, 70, 120, 200, 300, 420, 600] : [0];
+            for (const R of rList) {
+              const d = { D, h, g: gVal, R };
+              if (app == 'abs') {
+                const p = metrics(m, 'abs', d, f0);
+                if (p[1] < 90) continue;
+                keep(p[0] + p[1] / 100 - h * 0.01, d, p);
+              } else {
+                const a = peak(m, d, f0, 1);
+                if (!a || Math.abs(a.f / f0 - 1) > 0.06) continue;
+                const b = peak(m, d, f0, 1.1);
+                if (!b) continue;
+                const S = (a.f - b.f) / (Math.sqrt(1.1) - 1);
+                if (!(S > 0.005)) continue;
+                const fom = S / a.w, Q = a.f / a.w;
+                keep(fom * (1 + Math.min(a.a, 0.5)), d, [fom, S, Q]);
+              }
+            }
+          }
+        }
+      }
+      return best;
+    }
+
+    const K = {
+      abs: [['90% bandwidth (%)', 1], ['Absorption at f0 (%)', 1], ['Thickness (mm)', 0]],
+      ref: [['Worst loss (dB)', 0], ['Phase range (°)', 1], ['Steepest phase step (°)', 0]],
+      sen: [['FoM (1/RIU)', 1, 1], ['Sensitivity (GHz/RIU)', 1], ['Q', 1, 1]]
+    };
+    const common = [['Cost (1–5)', 0], ['Availability (1–5)', 1], ['Water uptake (%)', 0]];
+    const TF = [[0, 0, .1], [.1, .3, .5], [.3, .5, .7], [.5, .7, .9], [.9, 1, 1]];
+    let res = [], crit, sel, d, pinned;
+
+    function weights() {
+      $('w').innerHTML = [...K[$('app').value], ...common].map((c, i) => `<label>${c[0]}<select data-i="${i}">${['Ignore', 'Low', 'Medium', 'High', 'Critical'].map((t, j) => `<option value="${j}"${j == (i ? 2 : 4) ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`).join('');
+    }
+    function topsis(rows, w) {
+      const cols = crit.map((c, i) => {
+        const v = rows.map(r => c[2] ? Math.log(Math.max(r[i], 1e-6)) : r[i]);
+        const lo = Math.min(...v), hi = Math.max(...v);
+        return v.map(x => hi == lo ? 1 : c[1] ? (x - lo) / (hi - lo) : (hi - x) / (hi - lo));
+      });
+      return rows.map((_, r) => {
+        let p = 0, n = 0;
+        w.forEach((t, i) => {
+          if (!t[2] || t[2] <= .1) return;
+          const v = t.map(a => a * cols[i][r]);
+          p += Math.hypot(...v.map(x => 1 - x)) / 1.732;
+          n += Math.hypot(...v) / 1.732;
+        });
+        return n / (p + n || 1);
+      });
+    }
+
+    function run() {
+      syncEnv();
+      const app = $('app').value, f0 = +$('f0').value, hm = +$('hm').value, pmin = +$('pmin').value;
+      if (!(f0 >= 1 && f0 <= 40)) { $('st').textContent = 'Enter a frequency from 1 to 40 GHz.'; return; }
+      $('st').textContent = 'Tuning every substrate…'; $('tieBox').innerHTML = '';
+      setTimeout(() => {
+        syncEnv();
+        crit = [...K[app], ...common]; res = []; const out = [];
+        for (const m of M) {
+          let why = m.T < +$('tm').value ? 'temperature rating too low' : $('fx').checked && !m.fx ? 'not flexible' : !m.h.some(h => h <= hm) ? 'no thickness within limit' : $('vo').checked && !m.chk ? 'not checked against a datasheet' : '';
+          const b = !why && tune(m, app, f0, hm);
+          if (b) res.push({ m, ...b, v: [...b.p, m.cost, m.av, m.wat] });
+          else out.push(`${m.n}: ${why || (app == 'ref' ? `did not reach ${pmin}° phase range within thickness/gap limits` : 'no working resonance found in valid geometries')}`);
+        }
+        const w = [...$('w').querySelectorAll('select')].map(s => TF[s.value]), rows = res.map(r => r.v), cc = topsis(rows, w), win = res.map(() => 0);
+        const rnd = rng(20261221), cl = v => Math.min(5, Math.max(1, v));
+        for (let t = 0; t < 300 && res.length; t++) {
+          const s = topsis(rows.map(v => v.map((x, i) => i == 3 || i == 4 ? cl(x + (rnd() * 2 - 1)) : x)), w.map(t => { const k = .5 + rnd(); return t.map(a => a * k); }));
+          win[s.indexOf(Math.max(...s))]++;
+        }
+        res.forEach((r, i) => { r.cc = cc[i]; r.win = win[i] / 3; });
+        res.sort((a, b) => b.cc - a.cc);
+        $('ex').innerHTML = out.map(() => '<p></p>').join('');
+        [...$('ex').children].forEach((p, i) => p.textContent = out[i]);
+        const mode = ENV.tuneNorm && ENV.ang ? 'tuned at 0°, evaluated at' : 'tuned at';
+        $('st').textContent = res.length ? `Showing ${ENV.pol} polarization, ${mode} ${ENV.ang}°. “Wins” is how often a substrate ranks first when weights, cost and availability are shaken.` : 'Nothing qualifies. Try raising the thickness limit, lowering min gap, or lowering min reflector phase range.';
+        if (res.length >= 2) {
+          const tied = res.filter(r => res[0].cc - r.cc <= 0.025);
+          if (tied.length >= 2) {
+            $('tieBox').innerHTML = `<div class="tie"><b>Statistical tie:</b> ${tied.map(r => `${esc(r.m.n)} (${r.cc.toFixed(3)})`).join(' ≈ ')} are within ΔCC ≤ 0.025. Treat these top candidates as comparable and compare cost, fabrication tolerances, and full-wave simulation.</div>`;
+          }
+        }
+        table(); pick(res[0]);
+      }, 20);
+    }
+
+    const fmt = x => +x.toPrecision(3), esc = s => s.replace(/[<>&]/g, '');
+    function table() {
+      $('t').innerHTML = `<thead><tr><th>Substrate</th><th>Match</th><th>Wins</th>${crit.slice(0, 3).map(c => `<th>${c[0]}</th>`).join('')}</tr></thead><tbody>${res.map((r, i) => `<tr tabindex="0" data-i="${i}"><td>${i + 1}. ${esc(r.m.n)}<br><small>${r.m.chk ? (r.m.chk.includes('NOT') ? 'partly checked' : 'checked, see sources') : 'unverified'}, ${r.m.cm ? '≈' + r.m.cm + '× FR-4 cost' : 'cost estimated'}</small></td><td style="min-width:90px"><div class="bar" style="width:${r.cc * 100}%"></div>${r.cc.toFixed(2)}</td><td>${Math.round(r.win)}%</td>${r.p.map(x => `<td>${fmt(x)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+    }
+    function pick(r) {
+      sel = r;
+      $('cstOut').hidden = true;
+      if (!r) { $('sl').innerHTML = $('cell').innerHTML = $('rd').textContent = ''; draw(); map(); return; }
+      d = { ...r.d, e: 1 };
+      [...$('t').querySelectorAll('tbody tr')].forEach(t => t.classList.toggle('on', res[t.dataset.i] == r));
+      const L = C / $('f0').value / 1e6, gmin = Math.max(0.02, +$('gmin').value || 0.1);
+      $('sl').innerHTML = `<b>${esc(r.m.n)}</b>` + [['D', 'Period (mm)', L * .05, L * .65], ['g', 'Gap (mm)', Math.min(Math.max(L * .002, gmin), d.g), L * .4], ['h', 'Thickness (mm)', .02, Math.max(6, d.h * 2)], ['R', 'Added resistance (Ω)', 0, 600], ['e', 'Analyte permittivity', 1, 3]].map(([k, t, a, b]) => `<label>${t}: <span id="v${k}">${fmt(d[k])}</span><input type="range" data-k="${k}" min="${a}" max="${b}" step="any" value="${d[k]}"></label>`).join('');
+      draw(); map();
+    }
+    function draw() {
+      const c = $('c'), x = c.getContext('2d'), f0 = +$('f0').value, ref = $('app').value == 'ref', st = getComputedStyle(document.body), col = v => st.getPropertyValue(v);
+      x.clearRect(0, 0, 600, 340); if (!sel) return;
+      const Y = v => ref ? 160 - v * .8 : 300 - v * 280, X = f => 40 + (f / f0 - .5) * 550;
+      x.fillStyle = col('--ink'); x.font = '12px sans-serif';
+      for (let i = 0; i <= 4; i++) { const v = ref ? -180 + i * 90 : i / 4; x.fillRect(40, Y(v), 550, .3); x.fillText(v, 4, Y(v) + 4); }
+      for (const k of [.5, .75, 1, 1.25, 1.5]) x.fillText(fmt(k * f0) + ' GHz', X(f0 * k) - 18, 325);
+      const line = (m, q, color, dash) => {
+        x.beginPath(); x.setLineDash(dash); x.strokeStyle = col(color); x.lineWidth = 2; let o;
+        for (let i = 0; i <= 800; i++) {
+          const f = f0 * (.5 + i / 800), g = gam(m, q, f, q.e), v = ref ? Math.atan2(g[1], g[0]) * 180 / P : 1 - g[0] ** 2 - g[1] ** 2;
+          i && !(ref && Math.abs(v - o) > 180) ? x.lineTo(X(f), Y(v)) : x.moveTo(X(f), Y(v)); o = v;
+        }
+        x.stroke();
+      };
+      if (pinned) line(pinned.m, pinned.d, '--cu', []);
+      line(sel.m, d, '--tl', []);
+      if (d.e > 1) line(sel.m, { ...d, e: 1 }, '--tl', [5, 5]);
+      x.setLineDash([]);
+      const g = gam(sel.m, d, f0, d.e);
+      const lam0 = C / (f0 * 1e9) * 1e3, fGrat = C / (d.D * 1e-3 * (1 + Math.sin(ENV.ang * P / 180))) / 1e9;
+      $('rd').textContent = `${ref ? 'Reflection phase (°)' : 'Absorption'} (${ENV.pol} @ ${ENV.ang}°). At ${f0} GHz: absorption ${(100 * (1 - g[0] ** 2 - g[1] ** 2)).toFixed(1)}%, reflection ${(10 * Math.log10(Math.max(1e-6, g[0] ** 2 + g[1] ** 2))).toFixed(2)} dB.` + (pinned ? ` Copper curve: ${pinned.m.n}.` : '')
+        + (d.h < d.D * .1 ? ' Warning: substrate is very thin for this model.' : '')
+        + (d.h * Math.sqrt(sel.m.er) > 0.25 * lam0 ? ' Warning: substrate is electrically thick; the grid model loses accuracy.' : '')
+        + (d.g >= d.D * .7 ? ' Warning: gap too wide for this model.' : '')
+        + (fGrat < 1.5 * f0 ? ` Warning: grating lobes start near ${fmt(fGrat)} GHz, inside the plotted band; curves above that are not valid.` : '');
+      const q = Math.min(d.g / d.D, .95) * 100;
+      $('cell').innerHTML = `<rect width="100" height="100" fill="var(--tl)" opacity=".25"/><rect x="${q / 2}" y="${q / 2}" width="${100 - q}" height="${100 - q}" fill="var(--cu)"/>`;
+    }
+    function map() {
+      const X = e => 40 + (e - 1) / 11 * 540, Y = t => 20 + (-1 - Math.log10(Math.max(t, 1e-4))) / 3 * 200;
+      $('map').innerHTML = [1, 3, 5, 7, 9, 11].map(e => `<text x="${X(e)}" y="238">${e}</text>`).join('') + [.1, .01, .001, .0001].map(t => `<text x="0" y="${Y(t)}">${t}</text>`).join('') + '<text x="270" y="255">Permittivity εr</text><text x="0" y="10">Loss tan δ</text>' + M.map((m, i) => {
+        const k = res.findIndex(r => r.m == m), on = sel && sel.m == m;
+        return `<circle data-i="${i}" cx="${X(Math.min(m.er, 12))}" cy="${Y(m.td)}" r="${on ? 9 : 5}" fill="var(${k >= 0 && k < 3 ? '--cu' : '--tl'})" opacity="${k < 0 ? .3 : .85}" style="cursor:pointer"><title>${esc(m.n)}</title></circle>` + (on || k >= 0 && k < 3 ? `<text x="${X(Math.min(m.er, 12)) + 8}" y="${Y(m.td) - 6}">${esc(m.n)}</text>` : '');
+      }).join('');
+    }
+
+    $('cst').onclick = () => {
+      if (!sel) return;
+      const m = sel.m, wPatch = Math.max(0.01, d.D - d.g);
+      const vba = `' Substrate Bench -> CST Studio Suite VBA Parameter Block
+' Material: ${m.n} | Mode: ${$('app').value} | ${ENV.pol} @ ${ENV.ang} deg
+' NOTE: R_lumped is the series resistance of the circuit model, NOT a film sheet resistance.
+' Convert it to a resistive-film value for your patch geometry and calibrate against CST.
+Sub Main()
+  StoreParameter "f0_GHz", "${+$('f0').value}"
+  StoreParameter "P_unit", "${fmt(d.D)}"   ' Period (mm)
+  StoreParameter "g_gap", "${fmt(d.g)}"    ' Gap (mm)
+  StoreParameter "w_patch", "${fmt(wPatch)}" ' Square patch width (mm)
+  StoreParameter "h_sub", "${fmt(d.h)}"    ' Substrate thickness (mm)
+  StoreParameter "R_lumped", "${fmt(d.R)}"  ' Model series resistance (Ohm), see note
+  StoreParameter "er_sub", "${m.er}"
+  StoreParameter "tand_sub", "${m.td}"
+  StoreParameter "theta_inc", "${ENV.ang}"
+  RebuildOnParametricChange True, False
+End Sub`;
+      const out = $('cstOut');
+      out.textContent = vba;
+      out.hidden = false;
+      if (navigator.clipboard) navigator.clipboard.writeText(vba).then(() => { $('cst').textContent = 'Copied CST VBA!'; setTimeout(() => $('cst').textContent = 'Copy CST VBA Parameters', 1800); }).catch(() => {});
+    };
+
+    $('app').onchange = () => { pinned = null; weights(); run(); };
+    ['f0', 'hm', 'gmin', 'pmin', 'tm', 'fx', 'vo', 'w', 'rough', 'pol', 'ang', 'tn'].forEach(i => $(i).onchange = () => { if (i == 'f0') pinned = null; run(); });
+    $('ang').oninput = e => { $('angVal').textContent = `${e.target.value}°`; syncEnv(); draw(); };
+    const row = e => { const t = e.target.closest('tr[data-i]'); if (t) pick(res[t.dataset.i]); };
+    $('t').onclick = row; $('t').onkeydown = e => { if (e.key == 'Enter') row(e); };
+    $('map').onclick = e => { const i = e.target.dataset.i, r = i && res.find(r => r.m == M[i]); if (r) pick(r); };
+    $('sl').oninput = e => { const k = e.target.dataset.k; d[k] = +e.target.value; d.g = Math.min(d.g, d.D * .9); $('v' + k).textContent = fmt(d[k]); draw(); };
+    $('pin').onclick = () => { if (sel) { pinned = { m: sel.m, d: { ...d } }; draw(); } };
+    $('add').onclick = () => {
+      const n = esc($('nn').value.trim()), er = +$('ne').value, td = +$('nt').value, h = +$('nh').value;
+      if (!n || !(er >= 1) || !(td >= 0) || !(h > 0)) { alert('Enter a name, εr of at least 1, tan δ of 0 or more, and a thickness above 0.'); return; }
+      M.push({ n, er, td, h: [h], cost: 3, av: 3, wat: .1, T: 150, fx: 0 });
+      $('qm').innerHTML = M.map((m, i) => `<option value="${i}">${esc(m.n)}</option>`).join('');
+      run();
+    };
+    $('csv').onclick = () => {
+      // Guard against spreadsheet formula injection from text cells.
+      const cell = v => { let s = String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+      const t = [['Substrate', 'Match', 'Wins %', ...crit.map(c => c[0]), 'D mm', 'g mm', 'h mm', 'R ohm', 'Pol', 'Angle deg', 'Tuned at 0 deg', 'Data status', 'Sources'], ...res.map(r => [r.m.n, r.cc.toFixed(3), r.win.toFixed(0), ...r.v, r.d.D, r.d.g, r.d.h, r.d.R, ENV.pol, ENV.ang, ENV.tuneNorm ? 'yes' : 'no', r.m.chk || 'unverified', (r.m.url || []).join(' ')])].map(r => r.map(cell).join(',')).join('\n');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'text/csv' })); a.download = 'ranking.csv'; a.click();
+    };
+    $('src').innerHTML = M.filter(m => m.chk).map(m => `<p><b>${m.n}</b>: ${m.chk}. ${m.url.map((u, i) => `<a href="${u}" target="_blank" rel="noopener" style="color:var(--tl)">source ${i + 1}</a>`).join(' ')}${m.cu ? ` <a href="${m.cu}" target="_blank" rel="noopener" style="color:var(--cu)">cost source</a>` : ''}</p>`).join('');
+    $('qm').innerHTML = M.map((m, i) => `<option value="${i}">${m.n}</option>`).join('');
+    $('qb').onclick = () => { const m = M[$('qm').value], x = +$('qx').value; if (!(x > 0)) { alert('Enter a price multiple above 0.'); return; } m.cm = x; m.cost = score(x); run(); };
+    weights(); run();
+  </script>
+
+  <script>
+    let fr = 1, sweep = false, go = !matchMedia('(prefers-reduced-motion:reduce)').matches, T = 0;
+    const css = v => getComputedStyle(document.body).getPropertyValue(v), ctx = i => $(i).getContext('2d'), slider = k => document.querySelector(`[data-k="${k}"]`);
+    function wave() {
+      if (!sel) return;
+      const x = ctx('wv'), f = +$('f0').value * fr, [re, im] = gam(sel.m, d, f, d.e), R = Math.hypot(re, im), ph = Math.atan2(im, re), ab = Math.max(0, 1 - R * R), k = 2 * P * fr / 170;
+      x.clearRect(0, 0, 600, 220); x.fillStyle = css('--cu'); x.globalAlpha = .12 + .8 * ab; x.fillRect(430, 20, 60, 180); x.globalAlpha = 1; x.fillRect(424, 40, 6, 140);
+      x.fillStyle = css('--ink'); x.fillRect(490, 20, 8, 180); x.font = '12px sans-serif';
+      x.fillText('patch + substrate', 504, 70); x.fillText('+ ground', 504, 86); x.fillText(`incoming (thin), reflected (copper), total (dark) · ${ENV.pol} ${ENV.ang}°`, 8, 14);
+      const plot = (fn, color, w) => { x.beginPath(); x.strokeStyle = css(color); x.lineWidth = w; for (let i = 0; i <= 424; i += 4) { const y = 110 - 45 * fn(k * (424 - i)); i ? x.lineTo(i, y) : x.moveTo(i, y); } x.stroke(); };
+      const inc = z => Math.cos(T + z), back = z => R * Math.cos(T - z + ph);
+      plot(inc, '--tl', 1); plot(back, '--cu', 2); plot(z => inc(z) + back(z), '--ink', 2.5);
+      $('fv').textContent = fmt(f) + ' GHz';
+      $('wr').textContent = `Power reflected ${(R * R * 100).toFixed(1)}%, absorbed ${(ab * 100).toFixed(1)}%, reflection phase ${(ph * 180 / P).toFixed(0)}°.`;
+    }
+    function heat() {
+      const k = $('hp').value, s = slider(k); if (!sel || !s) return;
+      const x = ctx('ht'), f0 = +$('f0').value, a = +s.min, b = +s.max, ref = $('app').value == 'ref';
+      for (let j = 0; j < 60; j++) {
+        const q = { ...d, [k]: a + (b - a) * j / 59 }; q.g = Math.min(q.g, q.D * .9);
+        for (let i = 0; i < 100; i++) {
+          const [re, im] = gam(sel.m, q, f0 * (.5 + i / 99), q.e), v = Math.max(0, 1 - re * re - im * im);
+          x.fillStyle = ref ? `hsl(${Math.atan2(im, re) * 180 / P + 180},60%,50%)` : `hsl(${(250 + 160 * v) % 360},75%,${18 + 40 * v}%)`;
+          x.fillRect(i * 3, 236 - j * 4, 3, 4);
+        }
+      }
+      x.fillStyle = '#fff'; x.fillRect((fr - .5) * 300, 0, 1, 240); x.fillRect(0, 238 - (d[k] - a) / (b - a) * 236, 300, 1);
+    }
+    function smith() {
+      if (!sel) return;
+      const x = ctx('sm'), f0 = +$('f0').value, X = g => [150 + 140 * g[0], 150 - 140 * g[1]];
+      x.clearRect(0, 0, 300, 300); x.strokeStyle = css('--ln'); x.lineWidth = 1;
+      for (const [c, r] of [[150, 140], [220, 70]]) { x.beginPath(); x.arc(c, 150, r, 0, 2 * P); x.stroke(); }
+      x.beginPath(); x.moveTo(10, 150); x.lineTo(290, 150); x.stroke();
+      x.beginPath(); x.strokeStyle = css('--tl'); x.lineWidth = 2;
+      for (let i = 0; i <= 400; i++) x.lineTo(...X(gam(sel.m, d, f0 * (.5 + i / 400), d.e)));
+      x.stroke();
+      x.beginPath(); x.fillStyle = css('--cu'); x.arc(...X(gam(sel.m, d, f0 * fr, d.e)), 6, 0, 2 * P); x.fill();
+    }
+    function game() {
+      if (!sel) return;
+      const app = $('app').value, f0 = +$('f0').value, m = sel.m;
+      const what = { abs: '90% bandwidth (%)', sen: 'figure of merit (1/RIU)', ref: 'phase range from changing the gap (°)' }[app];
+      const idx = app == 'ref' ? 1 : 0, mineArr = metrics(m, app, d, f0), mine = mineArr[idx], best = sel.p[idx];
+      const stock = m.h.some(h => Math.abs(h - d.h) < .005);
+      let verdict;
+      if (app == 'ref' && mineArr[0] > sel.p[0] + 0.1 && mine > best * 1.01) {
+        verdict = `More phase range, but worst loss is ${fmt(mineArr[0])} dB against the tuner's ${fmt(sel.p[0])} dB, so it does not really beat it.`;
+      } else if (mine > best * 1.01) {
+        verdict = 'You beat it on this number' + (stock ? '. Check what it cost you elsewhere.' : ', but with a thickness that is not in the stock list.');
+      } else verdict = mine > best * .9 ? 'Very close.' : 'Keep tuning.';
+      $('bt').innerHTML = `<p>Move the sliders and try to beat the tuned design on ${what}.</p><progress style="width:100%" max="${best || 1}" value="${Math.max(0, mine)}"></progress><p><b>You: ${fmt(mine)}. Tuner: ${fmt(best)}.</b> ${verdict}</p>`;
+    }
+    const base = draw; draw = () => { base(); wave(); heat(); smith(); game(); };
+    (function tick() { if (sweep) { fr = fr >= 1.5 ? .5 : fr + .002; $('fs').value = fr; smith(); } if (go) T += .05; if (go || sweep) wave(); requestAnimationFrame(tick); })();
+    $('fs').oninput = e => { fr = +e.target.value; wave(); heat(); smith(); };
+    $('sw').onclick = () => { sweep = !sweep; $('sw').textContent = sweep ? 'Stop sweep' : 'Sweep frequency'; if (!sweep) heat(); };
+    $('pw').onclick = () => go = !go; $('hp').onchange = heat;
+    const aim = e => {
+      const s = slider($('hp').value); if (!sel || !s) return;
+      const r = $('ht').getBoundingClientRect(), cl = v => Math.max(0, Math.min(1, v));
+      fr = .5 + cl((e.clientX - r.left) / r.width); $('fs').value = fr;
+      s.value = +s.min + (s.max - s.min) * cl(1 - (e.clientY - r.top) / r.height);
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    $('ht').onpointerdown = e => { $('ht').setPointerCapture(e.pointerId); aim(e); };
+    $('ht').onpointermove = e => { if (e.buttons) aim(e); };
+  </script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+    (() => {
+      const box = $('gl'); let gl;
+      try { gl = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
+      catch (e) { box.textContent = '3D could not start. It needs WebGL and a connection to load three.js.'; return; }
+      gl.setPixelRatio(Math.min(devicePixelRatio, 2)); box.appendChild(gl.domElement);
+      const V = THREE, sc = new V.Scene(), cam = new V.PerspectiveCamera(40, 2, .1, 100), root = new V.Group(), cell = new V.Group(), surf = new V.Group();
+      const sun = new V.DirectionalLight(0xffffff, .8); sun.position.set(3, 6, 4); root.add(cell, surf); sc.add(root, sun, new V.HemisphereLight(0xcfd6ff, 0x221133, .9)); surf.visible = false;
+      const add = (g, m, p = cell) => { const o = new V.Mesh(g, m); p.add(o); return o; }, cube = new V.BoxGeometry(1, 1, 1);
+      const cu = new V.MeshStandardMaterial({ color: 0xffb454, metalness: .6, roughness: .3 }), die = new V.MeshStandardMaterial({ color: 0x35c9b8, transparent: true, opacity: .45, emissive: 0xff3d6e, emissiveIntensity: 0 });
+      const slab = add(cube, die), gnd = add(cube, cu), patch = [];
+      for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const p = add(cube, cu); p.position.set(i, 0, j); patch.push(p); }
+      const flat = (a, b) => new V.PlaneGeometry(5, 5, a, b).rotateX(-Math.PI / 2);
+      const sheets = [0x63e6ff, 0xffb454].map(c => [0, 1, 2].map(() => add(flat(10, 10), new V.MeshBasicMaterial({ color: c, wireframe: true, transparent: true }))));
+      const field = new V.Line(new V.BufferGeometry(), new V.LineBasicMaterial({ color: 0xffffff })); cell.add(field);
+      const sg = flat(60, 40), pos = sg.attributes.position, col = new V.BufferAttribute(new Float32Array(pos.count * 3), 3); sg.setAttribute('color', col);
+      add(sg, new V.MeshStandardMaterial({ vertexColors: true, side: V.DoubleSide, roughness: .5 }), surf);
+      const dot = add(new V.SphereGeometry(.12, 16, 16), new V.MeshBasicMaterial({ color: 0xffffff }), surf), grid = new V.GridHelper(5, 10, 0x8b7fe0, 0x4a3f9a); grid.position.y = -.85; surf.add(grid);
+      let top = .5, yaw = .6, el = .5, dist = 12, spin = go, last, W = 0, range = [0, 1];
+      const height = q => { const [re, im] = gam(sel.m, q.d, $('f0').value * q.f, q.d.e); return $('app').value == 'ref' ? (Math.atan2(im, re) + P) / (2 * P) : Math.max(0, 1 - re * re - im * im); };
+      const at = (k, v) => { const q = { ...d, [k]: v }; q.g = Math.min(q.g, q.D * .9); return q; };
+      function up() {
+        if (!sel) return;
+        const t = Math.max(.06, Math.min(2.5, d.h / d.D)), s = Math.max(.05, 1 - d.g / d.D); top = t / 2 + .06;
+        slab.scale.set(5, t, 5); gnd.scale.set(5, .06, 5); gnd.position.y = -t / 2 - .03; patch.forEach(p => { p.scale.set(s, .06, s); p.position.y = t / 2 + .03; });
+        if (!surf.visible) return;
+        const k = $('hp').value, i = slider(k); range = [+i.min, +i.max]; const c = new V.Color();
+        for (let n = 0; n < pos.count; n++) {
+          const u = (pos.getX(n) + 2.5) / 5, w = (pos.getZ(n) + 2.5) / 5, v = height({ d: at(k, range[0] + (range[1] - range[0]) * w), f: .5 + u });
+          pos.setY(n, v * 2 - .8); c.setHSL((250 + 160 * v) % 360 / 360, .75, .25 + .35 * v); col.setXYZ(n, c.r, c.g, c.b);
+        }
+        pos.needsUpdate = col.needsUpdate = true; sg.computeVertexNormals();
+        $('cap').textContent = `Frequency runs left to right and ${$('hp').selectedOptions[0].text.toLowerCase()} runs back to front. Height is ${$('app').value == 'ref' ? 'reflection phase' : 'absorption'}. The white dot is your design.`;
+      }
+      function mode(three) {
+        surf.visible = three; cell.visible = !three; $('m1').setAttribute('aria-pressed', !three); $('m2').setAttribute('aria-pressed', three);
+        if (!three) $('cap').textContent = 'Cyan waves arrive, gold waves reflect, and a red glow shows absorption.'; up();
+      }
+      $('m1').onclick = () => mode(false); $('m2').onclick = () => mode(true); $('spin').onclick = () => spin = !spin; $('hp').addEventListener('change', up);
+      box.onpointerdown = e => { last = e; spin = false; box.setPointerCapture(e.pointerId); };
+      box.onpointermove = e => { if (!e.buttons || !last) return; yaw += (e.clientX - last.clientX) * .01; el = Math.max(.1, Math.min(1.4, el + (e.clientY - last.clientY) * .01)); last = e; };
+      box.ondblclick = () => dist = dist > 9 ? 8 : 12;
+      const base2 = draw; draw = () => { base2(); up(); };
+      (function loop() {
+        requestAnimationFrame(loop);
+        if (box.clientWidth != W) { W = box.clientWidth; gl.setSize(W, 420); cam.aspect = W / 420; cam.updateProjectionMatrix(); }
+        if (spin) yaw += .003; root.rotation.y = yaw; const far = dist * Math.max(1, 1.4 / cam.aspect); cam.position.set(0, Math.sin(el) * far + .5, Math.cos(el) * far); cam.lookAt(0, .5, 0);
+        if (sel && cell.visible) {
+          const [re, im] = gam(sel.m, d, $('f0').value * fr, d.e), R = Math.hypot(re, im), ph = Math.atan2(im, re), k = 2 * P * fr / 1.6, l = 2 * P / k, mod = x => (x % l + l) % l;
+          die.emissiveIntensity = Math.max(0, 1 - R * R) * .9;
+          sheets.forEach((set, w) => set.forEach((m, n) => { const z = mod((w ? T + ph : -T) / k) + n * l; m.position.y = top + z; m.visible = z < 3.2; m.material.opacity = Math.max(0, 1 - z / 3.2) * (w ? R : .7); }));
+          field.geometry.setFromPoints(Array.from({ length: 81 }, (_, n) => { const z = n * .04; return new V.Vector3(3.2 + .45 * (Math.cos(T + k * z) + R * Math.cos(T - k * z + ph)), top + z, 0); }));
+        }
+        if (sel && surf.visible) { const i = slider($('hp').value), w = (i.value - range[0]) / (range[1] - range[0]); dot.position.set((fr - .5) * 5 - 2.5, height({ d, f: fr }) * 2 - .8, w * 5 - 2.5); }
+        gl.render(sc, cam);
+      })();
+      if (sel) up();
+    })();
+  </script>
+</body>
+</html>
